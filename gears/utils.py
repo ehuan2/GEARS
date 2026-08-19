@@ -455,7 +455,7 @@ def create_cell_graph_for_prediction(X, pert_idx, pert_gene):
     
 
 def create_cell_graph_dataset_for_prediction(pert_gene, ctrl_adata, gene_names,
-                                             device, num_samples = 300):
+                                             device, num_samples = 300, all_samples=True):
     """
     Create a perturbation specific cell graph dataset for inference
 
@@ -471,7 +471,11 @@ def create_cell_graph_dataset_for_prediction(pert_gene, ctrl_adata, gene_names,
     # Get the indices (and signs) of applied perturbation
     pert_idx = [np.where(p == np.array(gene_names))[0][0] for p in pert_gene]
 
-    Xs = ctrl_adata[np.random.randint(0, len(ctrl_adata), num_samples), :].X.toarray()
+    if all_samples:
+        Xs = ctrl_adata.X.toarray()
+    else:
+        Xs = ctrl_adata[np.random.randint(0, len(ctrl_adata), num_samples), :].X.toarray()
+
     # Create cell graphs
     cell_graphs = [create_cell_graph_for_prediction(X, pert_idx, pert_gene).to(device) for X in Xs]
     return cell_graphs

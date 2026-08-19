@@ -297,7 +297,7 @@ class GEARS:
        
         torch.save(self.best_model.state_dict(), os.path.join(path, 'model.pt'))
     
-    def predict(self, pert_list):
+    def predict(self, pert_list, ctrl_adata=None, avg_results=False):
         """
         Predict the transcriptome given a list of genes/gene combinations being
         perturbed
@@ -318,7 +318,10 @@ class GEARS:
         ## given a list of single/combo genes, return the transcriptome
         ## if uncertainty mode is on, also return uncertainty score.
         
-        self.ctrl_adata = self.adata[self.adata.obs['condition'] == 'ctrl']
+        if ctrl_adata is not None:
+            self.ctrl_adata = ctrl_adata
+        else:
+            self.ctrl_adata = self.adata[self.adata.obs['condition'] == 'ctrl']
         for pert in pert_list:
             for i in pert:
                 if i not in self.pert_list:
@@ -333,6 +336,12 @@ class GEARS:
         results_pred = {}
         results_logvar_sum = {}
         
+        def collate_fn(prev, batch_result):
+            if prev is None:
+                return batch_result
+            else:
+                return np.concatenate((prev, batch_result), axis=0)
+        
         from torch_geometric.data import DataLoader
         for pert in pert_list:
             try:
@@ -346,20 +355,31 @@ class GEARS:
             
             cg = create_cell_graph_dataset_for_prediction(pert, self.ctrl_adata,
                                                     self.pert_list, self.device)
-            loader = DataLoader(cg, 300, shuffle = False)
-            batch = next(iter(loader))
-            batch.to(self.device)
+            loader = DataLoader(cg, 100, shuffle = False)
 
             with torch.no_grad():
-                if self.config['uncertainty']:
-                    p, unc = self.best_model(batch)
-                    results_logvar['_'.join(pert)] = np.mean(unc.detach().cpu().numpy(), axis = 0)
-                    results_logvar_sum['_'.join(pert)] = np.exp(-np.mean(results_logvar['_'.join(pert)]))
-                else:
+                # now let's do this while we have batches, not just the first one:
+                for batch in loader:
+                    batch.to(self.device)
+                    if self.config['uncertainty']:
+                        raise NotImplementedError("Uncertainty mode is not implemented for continuous batching.")
+                        p, unc = self.best_model(batch)
+                        if avg_results:
+                            results_logvar['_'.join(pert)] = collate_fn(results_logvar.get('_'.join(pert)), np.mean(unc.detach().cpu().numpy(), axis = 0))
+                            # TODO: fix this part here...
+                            results_logvar_sum['_'.join(pert)] = np.exp(-np.mean(results_logvar['_'.join(pert)]))
+                        else:
+                            # TODO: handle this down below
+                            results_logvar['_'.join(pert)] = unc.detach().cpu().numpy()
+                            results_logvar_sum['_'.join(pert)] = np.exp(-results_logvar['_'.join(pert)])
+                        continue
+
                     p = self.best_model(batch)
-                    
-            results_pred['_'.join(pert)] = np.mean(p.detach().cpu().numpy(), axis = 0)
-                
+                    results_pred['_'.join(pert)] = collate_fn(results_pred.get('_'.join(pert)), p.detach().cpu().numpy())
+
+                if avg_results:
+                    results_pred['_'.join(pert)] = np.mean(results_pred['_'.join(pert)], axis = 0)
+            
         self.saved_pred.update(results_pred)
         
         if self.config['uncertainty']:
