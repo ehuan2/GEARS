@@ -297,7 +297,7 @@ class GEARS:
        
         torch.save(self.best_model.state_dict(), os.path.join(path, 'model.pt'))
     
-    def predict(self, pert_list, ctrl_adata=None, avg_results=False):
+    def predict(self, pert_list, ctrl_adata=None, avg_results=False, skip_inference_if_saved=True):
         """
         Predict the transcriptome given a list of genes/gene combinations being
         perturbed
@@ -346,10 +346,12 @@ class GEARS:
         for pert in pert_list:
             try:
                 #If prediction is already saved, then skip inference
-                results_pred['_'.join(pert)] = self.saved_pred['_'.join(pert)]
-                if self.config['uncertainty']:
-                    results_logvar_sum['_'.join(pert)] = self.saved_logvar_sum['_'.join(pert)]
-                continue
+                # TF is this bullshit? Nah dawg -- let's just do a flag
+                if skip_inference_if_saved:
+                    results_pred['_'.join(pert)] = self.saved_pred['_'.join(pert)]
+                    if self.config['uncertainty']:
+                        results_logvar_sum['_'.join(pert)] = self.saved_logvar_sum['_'.join(pert)]
+                    continue
             except:
                 pass
             
@@ -380,7 +382,8 @@ class GEARS:
                 if avg_results:
                     results_pred['_'.join(pert)] = np.mean(results_pred['_'.join(pert)], axis = 0)
             
-        self.saved_pred.update(results_pred)
+        if skip_inference_if_saved:
+            self.saved_pred.update(results_pred)
         
         if self.config['uncertainty']:
             self.saved_logvar_sum.update(results_logvar_sum)

@@ -12,6 +12,7 @@ import tarfile
 from sklearn.linear_model import TheilSenRegressor
 from dcor import distance_correlation
 from multiprocessing import Pool
+import scipy.sparse as sp
 
 def parse_single_pert(i):
     a = i.split('+')[0]
@@ -472,7 +473,7 @@ def create_cell_graph_dataset_for_prediction(pert_gene, ctrl_adata, gene_names,
     pert_idx = [np.where(p == np.array(gene_names))[0][0] for p in pert_gene]
 
     if all_samples:
-        Xs = ctrl_adata.X.toarray()
+        Xs = ctrl_adata.X.toarray() if sp.issparse(ctrl_adata.X) else ctrl_adata.X
     else:
         Xs = ctrl_adata[np.random.randint(0, len(ctrl_adata), num_samples), :].X.toarray()
 
