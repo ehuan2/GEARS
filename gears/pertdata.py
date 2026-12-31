@@ -1,4 +1,5 @@
 from torch_geometric.data import Data
+from enum import Enum
 import torch
 import numpy as np
 import pickle
@@ -14,6 +15,20 @@ sc.settings.verbosity = 0
 from .data_utils import get_DE_genes, get_dropout_non_zero_genes, DataSplitter
 from .utils import print_sys, zip_data_download_wrapper, dataverse_download,\
                   filter_pert_in_go, get_genes_from_perts, tar_data_download_wrapper
+
+
+class SplitType(Enum):
+    SIMULATION = 'simulation'
+    SIMULATION_SINGLE = 'simulation_single'
+    COMBO_SEEN0 = 'combo_seen0'
+    COMBO_SEEN1 = 'combo_seen1'
+    COMBO_SEEN2 = 'combo_seen2'
+    SINGLE = 'single'
+    NO_TEST = 'no_test'
+    NO_SPLIT = 'no_split'
+    TRAIN_ALL = 'train_all'
+    CUSTOM = 'custom'
+
 
 class PertData:
     """
@@ -183,15 +198,15 @@ class PertData:
         self.set_pert_genes()
         print_sys('These perturbations are not in the GO graph and their '
                   'perturbation can thus not be predicted')
-        not_in_go_pert = np.array(self.adata.obs[
-                                  self.adata.obs.condition.apply(
-                                  lambda x:not filter_pert_in_go(x,
-                                        self.pert_names))].condition.unique())
+        in_go_mask = self.adata.obs.condition.apply(
+            lambda condition: filter_pert_in_go(condition, self.pert_names)
+        ).to_numpy(dtype=bool)
+        not_in_go_pert = np.array(
+            self.adata.obs.loc[~in_go_mask, 'condition'].unique()
+        )
         print_sys(not_in_go_pert)
-        
-        filter_go = self.adata.obs[self.adata.obs.condition.apply(
-                              lambda x: filter_pert_in_go(x, self.pert_names))]
-        self.adata = self.adata[filter_go.index.values, :]
+
+        self.adata = self.adata[in_go_mask, :].copy()
         pyg_path = os.path.join(data_path, 'data_pyg')
         if not os.path.exists(pyg_path):
             os.mkdir(pyg_path)
@@ -283,7 +298,7 @@ class PertData:
         split: str
             Type of split to use. Currently, we support 'simulation',
             'simulation_single', 'combo_seen0', 'combo_seen1', 'combo_seen2',
-            'single', 'no_test', 'no_split', 'custom'
+            'single', 'no_test', 'no_split', 'train_all', 'custom'
         seed: int
             Random seed
         train_gene_set_size: float
@@ -307,16 +322,14 @@ class PertData:
         None
 
         """
-        available_splits = ['simulation', 'simulation_single', 'combo_seen0',
-                            'combo_seen1', 'combo_seen2', 'single', 'no_test',
-                            'no_split', 'custom']
+        available_splits = [member.value for member in SplitType]
         if split not in available_splits:
             raise ValueError('currently, we only support ' + ','.join(available_splits))
         self.split = split
         self.seed = seed
         self.subgroup = None
         
-        if split == 'custom':
+        if split == SplitType.CUSTOM.value:
             try:
                 with open(split_dict_path, 'rb') as f:
                     self.set2conditions = pickle.load(f)
@@ -339,7 +352,7 @@ class PertData:
             print('here1')
             print_sys("Local copy of split is detected. Loading...")
             set2conditions = pickle.load(open(split_path, "rb"))
-            if split == 'simulation':
+            if split == SplitType.SIMULATION.value:
                 subgroup_path = split_path[:-4] + '_subgroup.pkl'
                 subgroup = pickle.load(open(subgroup_path, "rb"))
                 self.subgroup = subgroup
@@ -348,7 +361,10 @@ class PertData:
             if test_perts:
                 test_perts = test_perts.split('_')
                     
-            if split in ['simulation', 'simulation_single']:
+            if split in [
+                SplitType.SIMULATION.value,
+                SplitType.SIMULATION_SINGLE.value,
+            ]:
                 # simulation split
                 DS = DataSplitter(self.adata, split_type=split)
                 
@@ -362,7 +378,11 @@ class PertData:
                 pickle.dump(subgroup, open(subgroup_path, "wb"))
                 self.subgroup = subgroup
                 
-            elif split[:5] == 'combo':
+            elif split in [
+                SplitType.COMBO_SEEN0.value,
+                SplitType.COMBO_SEEN1.value,
+                SplitType.COMBO_SEEN2.value,
+            ]:
                 # combo perturbation
                 split_type = 'combo'
                 seen = int(split[-1])
@@ -376,31 +396,41 @@ class PertData:
                                       test_pert_genes=test_pert_genes,
                                       seed=seed)
 
-            elif split == 'single':
+            elif split == SplitType.SINGLE.value:
                 # single perturbation
                 DS = DataSplitter(self.adata, split_type=split)
                 adata = DS.split_data(test_size=combo_single_split_test_set_fraction,
                                       seed=seed)
 
-            elif split == 'no_test':
+            elif split == SplitType.NO_TEST.value:
                 # no test set
                 DS = DataSplitter(self.adata, split_type=split)
                 adata = DS.split_data(seed=seed)
             
-            elif split == 'no_split':
+            elif split == SplitType.NO_SPLIT.value:
                 # no split
                 adata = self.adata
                 adata.obs['split'] = 'test'
+
+            elif split == SplitType.TRAIN_ALL.value:
+                # train on every eligible cell supplied by the benchmark
+                adata = self.adata
+                adata.obs['split'] = 'train'
                  
-            set2conditions = dict(adata.obs.groupby('split').agg({'condition':
-                                                        lambda x: x}).condition)
-            set2conditions = {i: j.unique().tolist() for i,j in set2conditions.items()} 
+            if split == SplitType.TRAIN_ALL.value:
+                set2conditions = {
+                    'train': adata.obs['condition'].unique().tolist()
+                }
+            else:
+                set2conditions = dict(adata.obs.groupby('split').agg({'condition':
+                                                            lambda x: x}).condition)
+                set2conditions = {i: j.unique().tolist() for i,j in set2conditions.items()}
             pickle.dump(set2conditions, open(split_path, "wb"))
             print_sys("Saving new splits at " + split_path)
             
         self.set2conditions = set2conditions
 
-        if split == 'simulation':
+        if split == SplitType.SIMULATION.value:
             print_sys('Simulation split test composition:')
             for i,j in subgroup['test_subgroup'].items():
                 print_sys(i + ':' + str(len(j)))
@@ -431,7 +461,7 @@ class PertData:
        
         # Create cell graphs
         cell_graphs = {}
-        if self.split == 'no_split':
+        if self.split == SplitType.NO_SPLIT.value:
             i = 'test'
             cell_graphs[i] = []
             for p in self.set2conditions[i]:
@@ -446,7 +476,9 @@ class PertData:
             print_sys("Dataloaders created...")
             return {'test_loader': test_loader}
         else:
-            if self.split =='no_test':
+            if self.split == SplitType.TRAIN_ALL.value:
+                splits = ['train']
+            elif self.split == SplitType.NO_TEST.value:
                 splits = ['train','val']
             else:
                 splits = ['train','val','test']
@@ -456,6 +488,34 @@ class PertData:
                     cell_graphs[i].extend(self.dataset_processed[p])
 
             print_sys("Creating dataloaders....")
+
+            if self.split == SplitType.TRAIN_ALL.value:
+                num_training_graphs = len(cell_graphs['train'])
+                if batch_size < 2:
+                    raise ValueError(
+                        "train_all requires batch_size >= 2 because GEARS uses "
+                        "batch normalization during training."
+                    )
+                if num_training_graphs < 2:
+                    raise ValueError(
+                        "train_all requires at least 2 eligible cells because "
+                        "GEARS uses batch normalization during training."
+                    )
+
+                train_batch_size = batch_size
+                if num_training_graphs % batch_size == 1:
+                    train_batch_size += 1
+
+                self.dataloader = {
+                    'train_loader': DataLoader(
+                        cell_graphs['train'],
+                        batch_size=train_batch_size,
+                        shuffle=True,
+                        drop_last=False,
+                    )
+                }
+                print_sys("Done!")
+                return
             
             # Set up dataloaders
             train_loader = DataLoader(cell_graphs['train'],
@@ -463,7 +523,7 @@ class PertData:
             val_loader = DataLoader(cell_graphs['val'],
                                 batch_size=batch_size, shuffle=True)
             
-            if self.split !='no_test':
+            if self.split != SplitType.NO_TEST.value:
                 test_loader = DataLoader(cell_graphs['test'],
                                 batch_size=batch_size, shuffle=False)
                 self.dataloader =  {'train_loader': train_loader,

@@ -8,6 +8,7 @@ import torch.nn as nn
 from torch.optim.lr_scheduler import StepLR
 
 from .model import GEARS_Model
+from .pertdata import SplitType
 from .inference import evaluate, compute_metrics, deeper_analysis, \
                   non_dropout_analysis
 from .utils import loss_fct, uncertainty_loss_fct, parse_any_pert, \
@@ -521,7 +522,9 @@ class GEARS:
         """
         
         train_loader = self.dataloader['train_loader']
-        val_loader = self.dataloader['val_loader']
+        train_all = self.split == SplitType.TRAIN_ALL.value
+        if not train_all:
+            val_loader = self.dataloader['val_loader']
             
         self.model = self.model.to(self.device)
         best_model = deepcopy(self.model)
@@ -563,6 +566,9 @@ class GEARS:
                     print_sys(log.format(epoch + 1, step + 1, loss.item()))
 
             scheduler.step()
+            if train_all:
+                continue
+
             # Evaluate model performance on train and val set
             train_res = evaluate(train_loader, self.model,
                                  self.config['uncertainty'], self.device)
@@ -595,6 +601,9 @@ class GEARS:
                 min_val = val_metrics['mse_de']
                 best_model = deepcopy(self.model)
                 
+        if train_all:
+            best_model = deepcopy(self.model)
+
         print_sys("Done!")
         self.best_model = best_model
 
@@ -633,7 +642,7 @@ class GEARS:
             for m in metrics_non_dropout:
                 self.wandb.log({'test_' + m: np.mean([j[m] for i,j in out_non_dropout.items() if m in j])})        
 
-        if self.split == 'simulation':
+        if self.split == SplitType.SIMULATION.value:
             print_sys("Start doing subgroup analysis for simulation split...")
             subgroup = self.subgroup
             subgroup_analysis = {}
